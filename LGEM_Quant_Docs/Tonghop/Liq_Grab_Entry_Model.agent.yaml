@@ -1,130 +1,491 @@
-# Machine-Readable Strategy Specification for AI Agents & Quant Execution Engines
-model_id: "LGEM-ALPHA-02"
-name: "Liquidity Grab Entry Model"
-version: "2.0.0"
-classification: "INSTITUTIONAL_QUANT_SPECIFICATION"
-strategy_type: "microstructure_liquidity_sweep_reversal"
-asset_classes:
-  - "FX_MAJORS"
-  - "INDEX_FUTURES"
-  - "CRYPTO_PERPS"
-  - "METALS"
+# ==============================================================================
+# INSTITUTIONAL AI AGENT MASTER SPECIFICATION & EXECUTION CONTRACT
+# Model ID      : LGEM-ALPHA-02
+# Strategy Name : Liquidity Grab Entry Model (LGEM)
+# Version       : 2.1.0-AGENT-SPEC
+# Format        : Machine-Readable Deterministic YAML Contract
+# Intended For  : Autonomous Trading Agents, Quant Code-Gen Agents, Risk Auditors
+# ==============================================================================
 
-timeframes:
-  macro_narrative: ["1D", "4H"]
-  htf_liquidity_mapping: ["1H", "15m"]
-  ltf_execution_trigger: ["5m", "1m"]
+metadata:
+  model_id: "LGEM-ALPHA-02"
+  name: "Liquidity Grab Entry Model"
+  version: "2.1.0"
+  classification: "INSTITUTIONAL_QUANT_EXECUTION_SPEC"
+  strategy_type: "microstructure_liquidity_sweep_mean_reversion"
+  theoretical_basis:
+    - "Orderbook Stop-Cluster Absorption & Institutional Inventory Filling"
+    - "Mean-Reversion after Stop-Run Exhaustion"
+    - "Displacement Momentum Shift & Fair Value Gap Re-pricing"
+  supported_asset_classes:
+    FX_MAJORS: ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD"]
+    INDEX_FUTURES: ["ES", "NQ", "YM", "FDAX"]
+    CRYPTO_PERPS: ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    METALS: ["XAUUSD", "XAGUSD"]
 
-temporal_gates_est:
-  killzones:
-    asian_range:
-      window: "20:00-00:00"
-      role: "liquidity_accumulation_only"
+# ------------------------------------------------------------------------------
+# 1. AGENT OPERATING DIRECTIVES & HARD INVARIANTS
+# ------------------------------------------------------------------------------
+agent_directives:
+  execution_mode: "STRICT_DETERMINISTIC"
+  zero_discretion_policy: true
+  mandatory_invariants:
+    - id: "INV-01"
+      rule: "NEVER enter a market order during an active liquidity sweep candle."
+      rationale: "Entering mid-wick exposes the position to trend-continuation breakout risk."
+    - id: "INV-02"
+      rule: "NEVER enter without a confirmed True MSS + valid Imbalance (FVG or iFVG)."
+      rationale: "Without displacement imbalance, sweep is indistinguishable from low-volume chop."
+    - id: "INV-03"
+      rule: "NEVER widen stop-loss after order submission."
+      rationale: "Preserves fixed fractional variance and prevents tail-risk ruin."
+    - id: "INV-04"
+      rule: "ALWAYS enforce zero-lookahead indexing: swing point at index t is visible only at index >= t + k."
+      rationale: "Prevents future-leakage bias in backtesting and live streaming."
+    - id: "INV-05"
+      rule: "ABORT immediately if daily drawdown <= -2.0% or spread_to_sl_ratio > 0.12."
+      rationale: "Protects equity against anomalous liquidity evaporation and emotional/algorithmic tilt."
+
+# ------------------------------------------------------------------------------
+# 2. INPUT DATA SCHEMA CONTRACT
+# ------------------------------------------------------------------------------
+data_schema_contract:
+  primary_ohlcv_streams:
+    macro_htf:
+      timeframes: ["1D", "4H"]
+      required_columns: ["timestamp_utc", "open", "high", "low", "close", "volume"]
+      min_history_bars: 200
+    mapping_htf:
+      timeframes: ["1H", "15m"]
+      required_columns: ["timestamp_utc", "open", "high", "low", "close", "volume"]
+      min_history_bars: 250
+    execution_ltf:
+      timeframes: ["5m", "1m"]
+      required_columns: ["timestamp_utc", "open", "high", "low", "close", "volume"]
+      min_history_bars: 300
+  correlated_reference_stream:
+    purpose: "SMT_DIVERGENCE_AND_PORTFOLIO_CORRELATION"
+    pairs_mapping:
+      ES: "NQ"
+      NQ: "ES"
+      EURUSD: "GBPUSD"
+      GBPUSD: "EURUSD"
+      BTCUSDT: "ETHUSDT"
+      ETHUSDT: "BTCUSDT"
+      XAUUSD: "XAGUSD"
+  microstructure_and_context_feeds:
+    quote_feed: ["bid", "ask", "spread_pips_or_ticks", "tick_size", "contract_multiplier"]
+    economic_calendar_feed: ["event_timestamp_utc", "currency", "impact_level", "event_name"]
+    account_state_feed:
+      - "account_equity"
+      - "available_margin"
+      - "daily_realized_pnl_pct"
+      - "weekly_realized_pnl_pct"
+      - "consecutive_losses_today"
+      - "open_positions"
+
+# ------------------------------------------------------------------------------
+# 3. TEMPORAL KILLZONES, MACRO WINDOWS & NEWS GATES
+# ------------------------------------------------------------------------------
+temporal_and_macro_engine:
+  reference_timezone: "America/New_York" # EST/EDT (UTC-4 / UTC-5)
+  dst_aware: true
+
+  session_killzones:
+    ASIAN_RANGE:
+      window_ny: "20:00-00:00"
+      window_utc: "00:00-04:00"
+      role: "LIQUIDITY_ACCUMULATION_ONLY"
       trading_allowed: false
-    london_open:
-      window: "02:00-05:00"
+      action: "Record session_high as Asia_High_LP and session_low as Asia_Low_LP."
+
+    LONDON_OPEN_KILLZONE:
+      window_ny: "02:00-05:00"
+      window_utc: "06:00-09:00"
       priority: "PRIMARY"
-      risk_multiplier: 1.0
+      risk_multiplier: 1.00
       trading_allowed: true
-    new_york_am:
-      window: "08:30-11:00"
+      dominant_behavior: "Judas Swing sweeping Asia_High or Asia_Low before London trend."
+
+    NEW_YORK_AM_KILLZONE:
+      window_ny: "08:30-11:00"
+      window_utc: "12:30-15:00"
       priority: "OPTIMAL"
-      risk_multiplier: 1.0
+      risk_multiplier: 1.00
       trading_allowed: true
-    london_close:
-      window: "10:30-12:00"
+      dominant_behavior: "Highest institutional volume; US macro news + NYSE 09:30 equity open."
+
+    LONDON_CLOSE_KILLZONE:
+      window_ny: "10:30-12:00"
+      window_utc: "14:30-16:00"
       priority: "SECONDARY"
       risk_multiplier: 0.75
       trading_allowed: true
-    new_york_pm:
-      window: "13:30-16:00"
+      dominant_behavior: "European desk profit-taking mean reversion toward daily equilibrium."
+
+    NEW_YORK_PM_KILLZONE:
+      window_ny: "13:30-16:00"
+      window_utc: "17:30-20:00"
       priority: "SELECTIVE"
-      risk_multiplier: 0.5
+      risk_multiplier: 0.50
       trading_allowed: true
-  macro_windows_est: ["08:50-09:10", "09:50-10:10", "10:50-11:10"]
-  news_blackout_minutes: 15
+      dominant_behavior: "Sweeps NY Lunch High/Low; require stricter Z-Score >= 1.8."
 
-regime_filters:
-  hurst_exponent_15m:
-    mean_reverting_ideal: "< 0.45"
-    balanced: "[0.45, 0.58]"
-    strong_trend_forbid_counter_trend: "> 0.65"
-  atr_percentile_15m:
-    min_percentile: 15
-    max_percentile: 95
-  max_spread_to_sl_ratio: 0.12
+  algorithmic_macro_windows_ny:
+    - window: "08:50-09:10"
+      label: "PRE_EQUITY_OPEN_MACRO"
+      confluence_bonus: 0.15
+    - window: "09:50-10:10"
+      label: "NYSE_OPEN_REPRICING_MACRO"
+      confluence_bonus: 0.25
+    - window: "10:50-11:10"
+      label: "LONDON_CLOSE_FIX_MACRO"
+      confluence_bonus: 0.15
 
-mathematical_definitions:
-  liquidity_pool:
-    swing_high: "high[t] > max(high[t-k : t-1]) AND high[t] > max(high[t+1 : t+k])"
-    swing_low: "low[t] < min(low[t-k : t-1]) AND low[t] < min(low[t+1 : t+k])"
-    fractal_k: { htf: 3, ltf: 2 }
-    equal_hl_tolerance: "0.10 * ATR(14)"
-    min_density_score: 0.60
+  news_blackout_policy:
+    high_impact_events: ["CPI", "CORE_CPI", "NFP", "FOMC_RATE_DECISION", "FOMC_PRESSER", "PPI", "GDP"]
+    blackout_before_minutes: 15
+    blackout_after_minutes: 15
+    action_during_blackout:
+      new_entries: "FORBIDDEN"
+      pending_limit_orders: "CANCEL_ALL"
+      active_positions: "IF unrealized_pnl >= +1.0R THEN move_sl_to_breakeven ELSE close_or_reduce_50pct"
 
-  liquidity_sweep:
-    buy_side_sweep: "high[t] > lp_high AND close[t] < lp_high"
-    sell_side_sweep: "low[t] < lp_low AND close[t] > lp_low"
-    max_recovery_candles: 3
-    wick_to_body_ratio_min: 1.5
-    tail_penetration_ratio_htf_atr: [0.05, 0.85]
+# ------------------------------------------------------------------------------
+# 4. STATISTICAL REGIME CLASSIFIER
+# ------------------------------------------------------------------------------
+statistical_regime_classifier:
+  hurst_exponent:
+    timeframe: "15m"
+    lookback_bars: 100
+    method: "rescaled_range_log_returns"
+    regimes:
+      MEAN_REVERTING_IDEAL:
+        condition: "H < 0.45"
+        allowed_directions: ["COUNTER_TREND", "WITH_TREND"]
+        risk_multiplier: 1.00
+      RANDOM_WALK_BALANCED:
+        condition: "0.45 <= H <= 0.58"
+        allowed_directions: ["COUNTER_TREND", "WITH_TREND"]
+        risk_multiplier: 1.00
+      PERSISTENT_TREND:
+        condition: "H > 0.65"
+        allowed_directions: ["WITH_HTF_4H_TREND_ONLY"]
+        counter_trend_rule: "FORBIDDEN unless sweeping 4H or Daily major extreme LP."
+        risk_multiplier: 0.75
 
-  displacement_and_mss:
-    body_zscore: "(abs(close - open) - mean(body, 20)) / std(body, 20) >= 1.5"
-    volume_zscore: "(volume - mean(volume, 20)) / std(volume, 20) >= 1.0"
-    mss_rule: "Full body close beyond true structural pivot (exclude shallow inducement)."
+  atr_volatility_filter:
+    timeframe: "15m"
+    atr_period: 14
+    percentile_lookback_sessions: 100
+    thresholds:
+      dead_chop_min_pct: 15
+      extreme_shock_max_pct: 95
+    actions:
+      below_min: "ABORT_SETUP (Insufficient expansion for valid FVG)."
+      above_max: "REDUCE_RISK_50PCT_AND_REQUIRE_TIER_A_PLUS"
 
-  imbalance_arrays:
-    bullish_fvg: "low[t+2] > high[t] AND (low[t+2] - high[t]) >= 0.25 * ATR(14)"
-    bearish_fvg: "high[t+2] < low[t] AND (low[t] - high[t+2]) >= 0.25 * ATR(14)"
-    equilibrium_filter:
-      buy_zone: "fvg_ce < 0.5 * (sweep_low + mss_high)"
-      sell_zone: "fvg_ce > 0.5 * (sweep_high + mss_low)"
-    entry_profiles:
-      aggressive: "fvg_proximal_edge"
-      optimal_default: "fvg_consequent_encroachment_50pct"
-      conservative: "ote_70_5_fib_or_ob_mean_threshold"
+  spread_gate:
+    formula: "current_spread / abs(planned_entry - planned_sl)"
+    max_allowed_ratio: 0.12
+    on_violation: "ABORT_SETUP (Transaction friction erodes expectancy)."
 
-state_machine:
+# ------------------------------------------------------------------------------
+# 5. MICROSTRUCTURE FEATURE EXTRACTORS (FORMAL MATH)
+# ------------------------------------------------------------------------------
+microstructure_feature_extractors:
+  step1_liquidity_pool_detection:
+    swing_fractal:
+      htf_k: 3
+      ltf_k: 2
+      visibility_rule: "Swing at index t is confirmed only at current_index >= t + k"
+      swing_high_expr: "high[t] > max(high[t-k : t-1]) AND high[t] > max(high[t+1 : t+k])"
+      swing_low_expr: "low[t] < min(low[t-k : t-1]) AND low[t] < min(low[t+1 : t+k])"
+    equal_hl_clustering:
+      tolerance_expr: "abs(pivot_a - pivot_b) <= 0.10 * ATR_14_HTF"
+    named_pools:
+      - "PDH / PDL (Previous Day High / Low)"
+      - "PWH / PWL (Previous Week High / Low)"
+      - "ASIA_HIGH / ASIA_LOW"
+      - "LONDON_HIGH / LONDON_LOW"
+      - "HTF_EQH / HTF_EQL"
+    density_scoring:
+      formula: "0.30*I_eqhl + 0.30*I_pdhl + 0.25*I_session_hl + 0.15*min(touches/3, 1.0)"
+      min_valid_score: 0.60
+
+  step2_liquidity_sweep_kinematics:
+    buy_side_sweep:
+      single_candle: "high[t] > lp_high AND close[t] < lp_high"
+      multi_candle: "high[t0] > lp_high AND exists(t in [t0, t0+2]: close[t] < lp_high)"
+    sell_side_sweep:
+      single_candle: "low[t] < lp_low AND close[t] > lp_low"
+      multi_candle: "low[t0] < lp_low AND exists(t in [t0, t0+2]: close[t] > lp_low)"
+    wick_to_body_ratio:
+      bear_formula: "(high[t] - max(open[t], close[t])) / max(abs(close[t] - open[t]), tick_size)"
+      bull_formula: "(min(open[t], close[t]) - low[t]) / max(abs(close[t] - open[t]), tick_size)"
+      min_threshold: 1.50
+    tail_penetration_ratio:
+      bear_formula: "(high_max_sweep - lp_high) / ATR_14_HTF"
+      bull_formula: "(lp_low - low_min_sweep) / ATR_14_HTF"
+      valid_range: [0.05, 0.85]
+      violation_meaning: "<0.05 means insufficient stop absorption; >0.85 signals real breakout momentum."
+
+  step3_displacement_and_mss:
+    body_zscore:
+      window: 20
+      formula: "(abs(close[t] - open[t]) - mean(body[t-20:t-1])) / max(std(body[t-20:t-1]), tick_size)"
+      min_threshold: 1.50
+      ny_pm_threshold: 1.80
+    volume_zscore:
+      window: 20
+      formula: "(volume[t] - mean(volume[t-20:t-1])) / max(std(volume[t-20:t-1]), 1e-9)"
+      min_threshold: 1.00
+      optional_if_tick_volume_unreliable: true
+    true_mss_vs_inducement:
+      inducement_definition: "Minor pullback pivot that failed to create the pre-sweep extreme."
+      true_mss_definition: "The last structural pivot that directly initiated the leg into the Liquidity Pool."
+      confirmation_rule: "Candle MUST close with full body (close[t], NOT wick) beyond the True Structural Pivot."
+
+  step4_imbalance_and_equilibrium_arrays:
+    fair_value_gap:
+      bullish_condition: "low[t+2] > high[t]"
+      bearish_condition: "high[t+2] < low[t]"
+      min_depth_formula: "fvg_depth >= 0.25 * ATR_14_LTF"
+      consequent_encroachment: "0.5 * (fvg_top + fvg_bottom)"
+    inverse_fvg_fallback:
+      condition: "Prior opposing FVG invalidated by full-body displacement close through it."
+      usage: "Acts as primary limit entry zone when no standard FVG forms during MSS."
+    premium_discount_equilibrium:
+      range_definition: "[sweep_extreme, mss_displacement_extreme]"
+      equilibrium_price: "0.5 * (sweep_extreme + mss_displacement_extreme)"
+      buy_constraint: "entry_price < equilibrium_price (Discount Zone)"
+      sell_constraint: "entry_price > equilibrium_price (Premium Zone)"
+    ote_confluence_zone:
+      fib_levels: [0.618, 0.705, 0.786]
+
+  smt_divergence_detector:
+    bearish_smt: "primary_asset makes Higher High sweeping LP AND correlated_asset fails to break corresponding High (makes Lower High)."
+    bullish_smt: "primary_asset makes Lower Low sweeping LP AND correlated_asset fails to break corresponding Low (makes Higher Low)."
+    effect: "Upgrades setup classification to TIER_A_PLUS."
+
+# ------------------------------------------------------------------------------
+# 6. DETERMINISTIC FINITE STATE MACHINE (FSM)
+# ------------------------------------------------------------------------------
+deterministic_state_machine:
+  initial_state: "S0_IDLE"
+  persistence_fields:
+    - "current_state"
+    - "armed_lp_level"
+    - "armed_lp_side"
+    - "sweep_extreme"
+    - "sweep_bar_counter"
+    - "pending_order_id"
+    - "pending_bar_counter"
+    - "fvg_bounds"
+    - "active_trade_rr"
+
   states:
-    - id: "S0_IDLE"
-      ttl_candles: null
-    - id: "S1_HTF_LP_ARMED"
-      entry_guard: "in_killzone AND abs(price - lp) <= 0.5 * ATR_HTF(14)"
-      invalidation: "htf_1h_full_body_close_beyond_lp OR exit_killzone"
-    - id: "S2_SWEEP_DETECTED"
-      entry_guard: "sweep_confirmed AND wbr >= 1.5 AND tpr_valid"
-      ttl_ltf_candles: 5
-      invalidation: "ttl_exceeded OR close_beyond_sweep_extreme"
-    - id: "S3_MSS_FVG_CONFIRMED"
-      entry_guard: "displacement_zscore >= 1.5 AND true_mss AND fvg_valid AND in_premium_discount AND rr >= 2.5"
-    - id: "S4_LIMIT_PENDING"
-      entry_guard: "limit_order_placed_at_optimal_entry"
-      ttl_ltf_candles: 12
-      invalidation: "price_reaches_75pct_to_tp_before_fill OR ttl_exceeded OR fvg_violated"
-    - id: "S5_POSITION_ACTIVE"
-      entry_guard: "limit_filled"
-    - id: "S6_RISK_FREE_SCALING"
-      entry_guard: "unrealized_pnl >= +1.5R"
-      action: "move_sl_to_entry_plus_commission"
-    - id: "S7_CLOSED"
-      action: "log_journal_and_check_circuit_breaker"
+    S0_IDLE:
+      description: "Wait for Killzone and HTF Liquidity Pool proximity."
+      transitions:
+        - target: "S1_HTF_LP_ARMED"
+          guard: "in_killzone == true AND news_blackout == false AND abs(price - lp_level) <= 0.50 * ATR_14_HTF"
 
-risk_management:
-  sizing_model: "quarter_kelly_capped_fixed_fractional"
-  position_size_formula: "(equity * risk_adj) / (abs(entry - sl) + avg_spread + 2 * est_slippage)"
-  tiered_risk_pct:
-    tier_a_plus_with_smt: 1.00
-    tier_a_standard: 0.50
-    tier_b_selective: 0.25
-  min_rr_ratio: 2.5
+    S1_HTF_LP_ARMED:
+      description: "Price is inside active hunting zone of a high-density HTF Liquidity Pool."
+      ttl_rule: "Expires at end of current Killzone."
+      transitions:
+        - target: "S2_SWEEP_DETECTED"
+          guard: "sweep_confirmed == true AND wbr >= 1.50 AND tpr in [0.05, 0.85]"
+        - target: "S0_IDLE"
+          guard: "htf_1h_candle_closes_full_body_beyond_lp OR exited_killzone OR news_blackout"
+
+    S2_SWEEP_DETECTED:
+      description: "Stop-run occurred and price closed back inside range. Awaiting institutional displacement."
+      ttl_ltf_candles: 5
+      transitions:
+        - target: "S3_MSS_FVG_CONFIRMED"
+          guard: "displacement_z_body >= 1.50 AND true_mss_confirmed == true AND (valid_fvg OR valid_ifvg)"
+        - target: "S0_IDLE"
+          guard: "sweep_bar_counter > 5 OR ltf_close_beyond_sweep_extreme"
+
+    S3_MSS_FVG_CONFIRMED:
+      description: "Evaluate equilibrium, R:R, spread, correlation cap, and compute position size."
+      ttl_ltf_candles: 0 # Instantaneous evaluation gate
+      transitions:
+        - target: "S4_LIMIT_PENDING"
+          guard: "in_premium_or_discount == true AND rr_to_tp2 >= 2.50 AND spread_ratio <= 0.12 AND correlation_cap_ok == true"
+        - target: "S0_IDLE"
+          guard: "Any validation gate fails."
+
+    S4_LIMIT_PENDING:
+      description: "Resting limit order placed at FVG/CE/OTE."
+      ttl_ltf_candles: 12
+      transitions:
+        - target: "S5_POSITION_ACTIVE"
+          guard: "limit_order_filled == true"
+        - target: "S0_IDLE"
+          guard: "price_reaches_75pct_distance_to_tp1_before_fill OR pending_bar_counter > 12 OR fvg_violated_before_fill"
+          mandatory_action: "CANCEL_RESTING_LIMIT_ORDER"
+
+    S5_POSITION_ACTIVE:
+      description: "Live exposure active. Hard stop-loss enforced."
+      transitions:
+        - target: "S6_RISK_FREE_SCALING"
+          guard: "unrealized_pnl_r >= 1.50"
+          mandatory_action: "Move SL to entry_price +/- commission_buffer (Breakeven)."
+        - target: "S7_CLOSED"
+          guard: "hard_stop_loss_hit == true"
+
+    S6_RISK_FREE_SCALING:
+      description: "Position is risk-free. Manage multi-tier take profits and trailing runner."
+      transitions:
+        - target: "S7_CLOSED"
+          guard: "all_scaling_tiers_closed OR breakeven_hit OR trailing_stop_hit"
+
+    S7_CLOSED:
+      description: "Post-trade accounting and circuit breaker audit."
+      transitions:
+        - target: "S0_IDLE"
+          guard: "trade_logged == true"
+          mandatory_action: "Update daily_realized_pnl_pct, weekly_realized_pnl_pct, consecutive_losses_today."
+
+# ------------------------------------------------------------------------------
+# 7. EXECUTION PROFILES & MULTI-TIER EXIT MANAGEMENT
+# ------------------------------------------------------------------------------
+execution_and_order_management:
+  entry_profiles:
+    AGGRESSIVE:
+      price: "fvg_proximal_edge"
+      expected_fill_rate: "~80%"
+      note: "Use during high-momentum macro windows."
+    OPTIMAL_DEFAULT:
+      price: "fvg_consequent_encroachment_50pct"
+      expected_fill_rate: "~65%"
+      note: "Default institutional balance between fill probability and R:R."
+    CONSERVATIVE_SNIPER:
+      price: "ote_70_5_fib OR order_block_mean_threshold"
+      expected_fill_rate: "~50%"
+      note: "Maximize R:R when FVG depth > 0.75 * ATR."
+
+  stop_loss_placement:
+    short_sl: "sweep_extreme_high + 0.10 * ATR_14_LTF + current_spread"
+    long_sl: "sweep_extreme_low - 0.10 * ATR_14_LTF - current_spread"
+
   take_profit_scaling:
-    breakeven_trigger_r: 1.5
-    tp1: { target: "+2.0R", close_pct: 50 }
-    tp2: { target: "opposing_htf_lp", close_pct: 30 }
-    runner: { target: "5m_swing_trailing_to_4h_dol", close_pct: 20 }
+    breakeven_trigger_r: 1.50
+    tiers:
+      - tier: "TP1"
+        target_expr: "+2.0R (or nearest internal liquidity pool if >= 1.8R)"
+        close_pct: 50
+      - tier: "TP2"
+        target_expr: "opposing_htf_liquidity_pool (15m/1H)"
+        close_pct: 30
+      - tier: "RUNNER"
+        target_expr: "4H/Daily Draw on Liquidity (DOL)"
+        close_pct: 20
+        trailing_rule: "Trail SL behind confirmed 5m swing highs (short) or swing lows (long) after TP1."
+
+# ------------------------------------------------------------------------------
+# 8. QUANTITATIVE RISK, KELLY SIZING & PORTFOLIO CONSTRAINTS
+# ------------------------------------------------------------------------------
+quantitative_risk_and_portfolio_engine:
+  tiered_risk_rubric:
+    TIER_A_PLUS:
+      criteria: "All 4 steps valid + SMT Divergence + Inside Macro Window + Aligned with 4H Trend."
+      risk_pct: 1.00
+    TIER_A:
+      criteria: "All 4 steps valid inside Primary/Optimal Killzone."
+      risk_pct: 0.50
+    TIER_B:
+      criteria: "Valid setup in London Close / NY PM or ATR > 95th percentile."
+      risk_pct: 0.25
+
+  position_sizing_formula:
+    exact_expr: "(account_equity * effective_risk_pct) / ((abs(entry_price - stop_loss) + avg_spread + 2 * est_slippage) * contract_multiplier)"
+    effective_risk_pct_expr: "min(tier_risk_pct * session_risk_multiplier * regime_risk_multiplier, 0.01)"
+
+  kelly_and_expectancy_benchmarks:
+    kelly_formula: "f_star = (p * b - q) / b"
+    fractional_kelly_lambda_range: [0.03, 0.05]
+    minimum_production_thresholds:
+      min_oos_sample_size: 200
+      min_expectancy_r: 0.35
+      min_profit_factor: 1.80
+      max_99th_percentile_monte_carlo_dd_pct: 12.0
+      max_risk_of_ruin_at_10pct_dd_limit: 0.01
+
   circuit_breakers:
-    daily_max_drawdown_pct: 2.0
-    max_consecutive_losses_daily: 2
-    weekly_max_drawdown_pct: 4.5
-    correlation_exposure_cap_rho: 0.75
+    daily_loss_limit_pct: -2.00
+    daily_consecutive_loss_limit: 2
+    daily_breach_action: "HALT_ALL_NEW_ORDERS until 00:00 EST next trading day."
+    weekly_loss_limit_pct: -4.50
+    weekly_breach_action: "CAP_RISK_PER_TRADE at 0.25% until 50% of weekly drawdown recovered."
+
+  correlation_exposure_cap:
+    lookback_days: 30
+    max_pearson_rho: 0.75
+    rule: "If an open position exists in asset B with abs(corr(A, B)) > 0.75 in same directional exposure, either SKIP asset A or cap combined portfolio risk <= 1.0%."
+
+# ------------------------------------------------------------------------------
+# 9. EDGE CASES & EXCEPTION HANDLERS
+# ------------------------------------------------------------------------------
+edge_cases_and_exception_handlers:
+  - code: "EC-01_HIGH_IMPACT_NEWS"
+    detection: "Time to high-impact event in [-15m, +15m]"
+    action: "Transition FSM to S0_IDLE; cancel pending limits."
+  - code: "EC-02_INDUCEMENT_TRAP"
+    detection: "Broken LTF pivot was NOT the pivot initiating the sweep leg."
+    action: "Reject MSS signal; remain in S2_SWEEP_DETECTED until True Structural Pivot breaks or TTL expires."
+  - code: "EC-03_TREND_DAY_STEAMROLLER"
+    detection: "Hurst_15m > 0.65 AND price riding 15m EMA(9) for > 6 bars."
+    action: "Block all counter-trend sweeps unless sweeping a 4H or 1D structural extreme."
+  - code: "EC-04_RUNAWAY_TRAIN"
+    detection: "State == S4_LIMIT_PENDING AND price moves >= 75% toward TP1 before filling limit."
+    action: "Cancel resting limit order immediately; reset to S0_IDLE."
+  - code: "EC-05_ASIAN_CHOP"
+    detection: "ATR_percentile_15m < 15 OR current_time in Asian Range."
+    action: "Disable order placement; collect Asia High/Low only."
+  - code: "EC-06_DATA_FEED_ANOMALY"
+    detection: "Missing bars OR timestamp lag > 5 seconds OR spread_ratio > 0.12."
+    action: "Suspend evaluation cycle; emit HEALTH_ALERT; do not mutate open stops."
+
+# ------------------------------------------------------------------------------
+# 10. AGENT OUTPUT SCHEMA & WORKED EXAMPLE TRACE (FEW-SHOT GROUNDING)
+# ------------------------------------------------------------------------------
+output_audit_schema:
+  required_json_fields:
+    - "timestamp_utc"
+    - "symbol"
+    - "fsm_state"
+    - "decision" # "PLACE_LIMIT" | "HOLD" | "CANCEL" | "MANAGE" | "HALTED"
+    - "rejection_reason" # null if PLACE_LIMIT
+    - "metrics": ["lp_level", "lp_score", "wbr", "tpr", "z_body", "fvg_bounds", "hurst_15m", "spread_ratio", "has_smt"]
+    - "order_plan": ["side", "tier", "entry_price", "stop_loss", "tp1", "tp2", "rr_ratio", "position_size", "risk_usd"]
+
+worked_example_trace:
+  scenario: "XAUUSD Sell Setup during NYSE Open Repricing Macro"
+  inputs:
+    account_equity: 10000.00
+    asia_high_lp: 2650.00
+    asia_low_lp: 2632.00
+    sweep_candle_5m: { open: 2649.50, high: 2652.40, low: 2648.90, close: 2649.10 }
+    mss_displacement_candle: { low: 2644.00, broken_true_pivot: 2646.50, z_body: 2.15 }
+    bearish_fvg_bounds: { bottom: 2646.80, top: 2648.80 }
+    atr_14_ltf: 3.00
+    spread: 0.20
+    in_killzone: true
+    news_blackout: false
+    has_smt: false
+  computed_evaluation:
+    wbr: 7.25 # (2652.40 - 2649.50) / 0.40 >= 1.50 (PASS)
+    equilibrium_50pct: 2648.20 # 0.5 * (2652.40 + 2644.00)
+    selected_entry: 2648.30 # Inside Premium Zone (> 2648.20) & inside FVG
+    stop_loss: 2652.70 # 2652.40 + 0.10 * 3.00
+    risk_distance: 4.40
+    tp1_2r: 2639.50
+    tp2_opposing_lp: 2632.00
+    rr_to_tp2: 3.70 # (2648.30 - 2632.00) / 4.40 >= 2.50 (PASS)
+    tier: "TIER_A (0.50% risk = $50.00)"
+    position_size_lots: 0.11 # 50 / (4.40 * 100 oz)
+  expected_agent_decision: "PLACE_LIMIT (SELL 0.11 lots @ 2648.30, SL 2652.70, TP1 2639.50 [50%], TP2 2632.00 [30%], Runner [20%])"
